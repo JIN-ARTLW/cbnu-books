@@ -61,6 +61,8 @@ const Cart = {
         place: h.place || null,
         preserved: h.preserved ?? null,
         request: !!h.request,
+        shelf: h.shelf ?? null,
+        shelfApprox: !!h.shelfApprox,
       })),
       addedAt: Date.now(),
     });
@@ -142,7 +144,10 @@ const Cart = {
     let changed = false;
     for (const it of stale) {
       try {
-        const res = await fetch("/api/items/" + encodeURIComponent(it.id));
+        const call = (it.holdings || []).map((h) => h.callNo).find(Boolean) || "";
+        const res = await fetch(
+          "/api/items/" + encodeURIComponent(it.id) + (call ? "?callNo=" + encodeURIComponent(call) : "")
+        );
         if (!res.ok) continue;
         const data = await res.json();
         for (const h of it.holdings || []) {
@@ -151,6 +156,8 @@ const Cart = {
           h.place = p.place;
           h.preserved = p.preserved;
           h.request = p.request;
+          h.shelf = p.shelf ?? null;
+          h.shelfApprox = !!p.shelfApprox;
           if (p.preserved || /\d\s*층/.test(p.place || "")) h.location = null;
           changed = true;
         }
@@ -225,6 +232,23 @@ function placeOf(h) {
   if (h.place && /\d\s*층/.test(h.place)) return h.place;
   if (h.location) return `${h.location.floor} ${h.location.room}`;
   return h.place || "";
+}
+
+/**
+ * 몇 번 책장인가. 라벨을 읽어 둔 구간에서만 나온다.
+ *
+ * 묶음 이름에는 넣지 않는다 — 책장마다 묶으면 한 권짜리 묶음이 열댓 개 생긴다.
+ * 어차피 청구기호 순으로 정렬돼 있어서 책장 순서대로 걷게 되고,
+ * 번호는 "이 칸에서 멈춰라" 표시로만 있으면 된다.
+ */
+function shelfNo(h) {
+  return h && !h.preserved && h.shelf ? h.shelf : null;
+}
+
+/** 배지에 쓸 글자. 라벨 구간 사이에 떨어진 책은 한 칸 어긋날 수 있다. */
+function shelfText(h) {
+  const n = shelfNo(h);
+  return n ? n + "번 책장" + (h.shelfApprox ? " 근처" : "") : "";
 }
 
 function firstCallNo(h) {
@@ -312,6 +336,13 @@ function rowHtml(it) {
             ? `<span class="c-kept" title="서가에 없음 · 신청해야 꺼내 줍니다">🔒 신청</span>`
             : ""
         }
+        ${
+          shelfNo(h)
+            ? `<span class="c-shelf" title="책장 끝 라벨에 붙은 번호입니다">${esc(
+                shelfText(h)
+              )}</span>`
+            : ""
+        }
       </span>
     </div>
     <button class="c-del" type="button" data-del="${esc(
@@ -365,6 +396,8 @@ const C = {
   fx: "#6b7079",
   kept: "#9a3412",
   keptBg: "#fdecdf",
+  shelf: "#334155",
+  shelfBg: "#eef2f7",
 };
 
 const FONT =
@@ -565,6 +598,9 @@ async function buildImage() {
       // 서가에 없는 책은 종이 목록에서도 바로 보여야 한다. 안 그러면 또 헛걸음한다.
       if (h && h.preserved) {
         pill(ctx, px, mid + 24, "신청 필요", C.kept, C.keptBg, { size: 12 });
+      } else if (shelfNo(h)) {
+        // 종이로 들고 돌아다닐 때 제일 쓸모 있는 값이라 눈에 띄게.
+        pill(ctx, px, mid + 24, shelfText(h), C.shelf, C.shelfBg, { size: 12 });
       }
 
       // 행 구분선
@@ -584,7 +620,7 @@ async function buildImage() {
   ctx.fillStyle = C.muted;
   ctx.font = `400 12px ${FONT}`;
   ctx.fillText(
-    "CBNU Books · 소장위치는 도서관 데이터 기준, 층·자료실은 청구기호로 추정한 값입니다.",
+    "CBNU Books · 소장위치는 도서관 데이터 기준, 층·자료실은 청구기호 추정, 책장 번호는 서가 라벨 기준입니다.",
     L,
     height - 22
   );

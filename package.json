@@ -5,9 +5,11 @@
   "description": "충북대학교 도서관 경량 장서검색",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy"
+    "deploy": "wrangler deploy",
+    "test": "node test/shelves.test.mjs"
   },
   "devDependencies": {
     "wrangler": "^3.90.0"
-  }
+  },
+  "type": "module"
 }

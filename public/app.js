@@ -118,9 +118,16 @@ const LIB_DETAIL = (id) => `https://cbnul.chungbuk.ac.kr/search/i-discovery/${id
 function placeLabel(h) {
   if (!h) return "";
   if (h.preserved) return h.place || "보존서고";
-  if (h.place && /\d\s*층/.test(h.place)) return h.place;
-  if (h.location) return h.location.floor + " " + h.location.room;
+  if (h.place && /\d\s*층/.test(h.place)) return h.place + shelfSuffix(h);
+  if (h.location) return h.location.floor + " " + h.location.room + shelfSuffix(h);
   return h.place || "";
+}
+
+// 책장 번호는 라벨을 직접 읽어 둔 구간에서만 나온다. 없으면 조용히 비운다.
+// 라벨 구간 사이에 떨어진 책은 한 칸 어긋날 수 있어서 "근처"라고 밝힌다.
+function shelfSuffix(h) {
+  if (!h || !h.shelf) return "";
+  return " · " + h.shelf + "번 책장" + (h.shelfApprox ? " 근처" : "");
 }
 
 // 결과 카드 칩에 넣을 짧은 층 표시. 소장위치 이름에 층이 박혀 있으면 그걸 쓴다
@@ -129,7 +136,10 @@ function floorHint(h) {
   if (!h || h.preserved) return "";
   const m = h.place && /(\d+\s*층)/.exec(h.place);
   if (m) return m[1];
-  return h.location ? h.location.floor : "";
+  if (h.location) {
+    return h.location.floor + (h.shelf ? " " + h.shelf + "번" + (h.shelfApprox ? "쯤" : "") : "");
+  }
+  return "";
 }
 
 // 청구기호가 여러 개(쉼표 구분)면 쉼표 대신 줄바꿈으로 분리해 표시한다.

@@ -947,6 +947,17 @@ a {
   font-weight: 600;
 }
 
+/* 책장 번호 — 서가 끝 라벨에 붙은 번호. 층보다 한 단계 좁은 정보라 조용한 색으로 둔다. */
+.c-shelf {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  border: 1px solid var(--line);
+  white-space: nowrap;
+}
+
 /* ---- 페이지네이션 ---- */
 .pager {
   display: flex;

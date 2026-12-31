@@ -13,6 +13,8 @@
  *   collection 2 = 전체 장서
  */
 
+import { shelfOf, SHELF_PLACE } from "./shelves.js";
+
 const UPSTREAM_ORIGIN = "https://cbnul.chungbuk.ac.kr";
 const PYXIS_PREFIX = "/pyxis-api/1";
 const COLLECTION = "2"; // 전체 장서
@@ -357,7 +359,9 @@ function typeRank(type) {
  * 한 자료의 소장위치만. 대출 목록에 미리 담아둔 책(=검색 응답 스냅샷)이
  * 이 기능보다 먼저 담긴 것이면 보존서고 표시가 빠져 있어서, 목록을 열 때 채워 넣는다.
  */
-async function handleItems(id, env, ctx) {
+const shelfFields = (r) => ({ shelf: r ? r.n : null, shelfApprox: r ? !r.exact : false });
+
+async function handleItems(id, env, ctx, callNo) {
   if (!/^\d+$/.test(id)) return json({ error: "잘못된 id" }, { status: 400 });
   const raw = await fetchItems(id, env, ctx);
   if (!raw) {
@@ -373,6 +377,12 @@ async function handleItems(id, env, ctx) {
       preserved: list[0].preserved,
       request: list[0].request,
       otherPlaces: list.slice(1).map((p) => p.name),
+      // 청구기호를 같이 보내 준 경우에만 책장 번호까지. (목록에 이미 담긴 책 보정용)
+      ...shelfFields(
+        callNo && branch === "중앙도서관" && !list[0].preserved && !HAS_FLOOR.test(list[0].name)
+          ? shelfOf(callNo)
+          : null
+      ),
     };
   }
   return json({ id, places }, { fresh: FRESH.items });
@@ -700,8 +710,28 @@ function applyPlaces(holdings, raw) {
     h.otherPlaces = places.slice(1).map((p) => p.name);
     // 보존서고이거나 위치 이름에 층이 이미 있으면 청구기호 추정 층은 치운다(오히려 오해를 부른다).
     if (top.preserved || HAS_FLOOR.test(top.name)) h.location = null;
+    else applyShelf(h);
   }
   return holdings;
+}
+
+/**
+ * 서가에 바로 꽂혀 있는 중앙도서관 책이면 몇 번 책장인지 본다.
+ *
+ * 책장 표는 그 방에서 직접 찍은 라벨이라, 걸리기만 하면 청구기호 추정보다 정확하다.
+ * 그래서 걸렸을 땐 추정 층·자료실도 표 쪽 값으로 바꾼다 — 참고도서(R500~)처럼
+ * 추정이 아예 안 되던 구간도 이걸로 위치가 생긴다.
+ *
+ * 보존서고 책에는 붙이지 않는다. 서가에 없으니 책장 번호가 의미가 없고,
+ * 오히려 찾아가도 된다는 오해를 준다.
+ */
+function applyShelf(h) {
+  if (h.branch !== "중앙도서관") return; // 표는 중앙도서관 것만 있다
+  const r = shelfOf(h.callNo);
+  if (!r) return;
+  h.shelf = r.n;
+  h.shelfApprox = !r.exact; // 라벨 구간 사이 빈틈을 메운 값 → 한 칸 어긋날 수 있다
+  h.location = SHELF_PLACE;
 }
 
 /**
@@ -738,11 +768,13 @@ function normalizeBiblio(r) {
         callNo,
         // 층 안내판은 중앙도서관 전용이라 타 분관은 null.
         location: b.name === "중앙도서관" ? shelfLocation(callNo) : null,
-        // 아래 넷은 applyPlaces() 가 권 정보로 채운다. place/preserved 가 null 이면 확인 못 함.
+        // 아래 다섯은 applyPlaces() 가 권 정보로 채운다. place/preserved 가 null 이면 확인 못 함.
         place: null,
         preserved: null,
         request: false,
         otherPlaces: [],
+        shelf: null, // 몇 번 책장인지 (라벨을 읽어 둔 구간만)
+        shelfApprox: false, // true 면 "그 근처" — 라벨 구간 사이에 떨어진 책
         // 권 조회를 건너뛸지 판단할 때만 쓰는 내부 신호. 프론트는 안 본다.
         hasItem: typeof b.hasItem === "boolean" ? b.hasItem : undefined,
       };
@@ -755,7 +787,7 @@ function route(url, env, ctx) {
   if (url.pathname === "/api/search") return handleSearch(url, env, ctx);
   if (url.pathname === "/api/cover") return handleCover(url);
   const mi = url.pathname.match(/^\/api\/items\/(.+)$/);
-  if (mi) return handleItems(mi[1], env, ctx);
+  if (mi) return handleItems(mi[1], env, ctx, url.searchParams.get("callNo"));
   const m = url.pathname.match(/^\/api\/biblio\/(.+)$/);
   if (m) return handleBiblio(m[1], env);
   return Promise.resolve(json({ error: "not found" }, { status: 404 }));
