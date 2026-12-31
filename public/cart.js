@@ -58,6 +58,9 @@ const Cart = {
         state: h.state || "",
         stateCode: h.stateCode || "",
         location: h.location || null,
+        place: h.place || null,
+        preserved: h.preserved ?? null,
+        request: !!h.request,
       })),
       addedAt: Date.now(),
     });
@@ -119,6 +122,46 @@ const Cart = {
     this.renderList();
     cartModal.hidden = false;
     document.body.style.overflow = "hidden";
+    // 이 기능이 생기기 전에 담아둔 책은 보존서고 표시가 비어 있다. 열 때 조용히 채운다.
+    this.backfillPlaces();
+  },
+
+  /**
+   * 소장위치 정보가 없는 항목만 골라 채워 넣는다.
+   * 목록을 그대로(=틀린 채로) 인쇄해서 또 헛걸음하는 일이 없도록.
+   */
+  async backfillPlaces() {
+    const stale = this.items.filter(
+      (it) =>
+        (it.holdings || []).some((h) => h.callNo) &&
+        (it.holdings || []).every((h) => h.place === undefined || h.place === null) &&
+        (it.holdings || []).every((h) => h.preserved === undefined)
+    );
+    if (!stale.length) return;
+
+    let changed = false;
+    for (const it of stale) {
+      try {
+        const res = await fetch("/api/items/" + encodeURIComponent(it.id));
+        if (!res.ok) continue;
+        const data = await res.json();
+        for (const h of it.holdings || []) {
+          const p = data.places && data.places[h.branch];
+          if (!p) continue;
+          h.place = p.place;
+          h.preserved = p.preserved;
+          h.request = p.request;
+          if (p.preserved || /\d\s*층/.test(p.place || "")) h.location = null;
+          changed = true;
+        }
+      } catch (_) {
+        /* 실패하면 그냥 예전 표시 그대로 둔다 */
+      }
+    }
+    if (changed) {
+      this.save();
+      if (!cartModal.hidden) this.renderList();
+    }
   },
   close() {
     cartModal.hidden = true;
@@ -158,16 +201,30 @@ const Cart = {
 
 /* ---------- 그룹핑 ---------- */
 
-/** 담은 책에서 "실제로 찾아갈" 소장본 하나를 고른다: 대출가능 > 중앙도서관 > 청구기호 있음. */
+/**
+ * 담은 책에서 "실제로 찾아갈" 소장본 하나를 고른다.
+ * 대출가능 > 서가에 있음(보존서고 아님) > 중앙도서관 > 청구기호 있음 순.
+ * 보존서고본을 뒤로 미는 이유: 같은 책이 서가에도 있으면 그걸 집어오는 게 훨씬 빠르다.
+ */
 function pickHolding(it) {
   const hs = it.holdings || [];
   if (!hs.length) return null;
   const score = (h) =>
-    (h.stateCode === "AVAILABLE" ? 0 : 8) +
+    (h.stateCode === "AVAILABLE" ? 0 : 16) +
+    (h.preserved ? 8 : 0) +
     (h.branch === "중앙도서관" ? 0 : 4) +
     (h.callNo ? 0 : 2) +
     (h.location ? 0 : 1);
   return hs.slice().sort((a, b) => score(a) - score(b))[0];
+}
+
+/** 이 소장본을 찾아갈 위치 한 줄. 보존서고면 층 추정은 의미가 없다. */
+function placeOf(h) {
+  if (!h) return "";
+  if (h.preserved) return h.place || "보존서고";
+  if (h.place && /\d\s*층/.test(h.place)) return h.place;
+  if (h.location) return `${h.location.floor} ${h.location.room}`;
+  return h.place || "";
 }
 
 function firstCallNo(h) {
@@ -175,22 +232,34 @@ function firstCallNo(h) {
   return h.callNo.split(",")[0].trim();
 }
 
+/** 위치 문자열에서 층수를 뽑는다("3층 3-1 자료실" → 3). 못 뽑으면 99(맨 뒤). */
+function floorNum(place) {
+  const m = /(\d+)\s*층/.exec(place || "");
+  return m ? +m[1] : 99;
+}
+
 /** 자료실(층) 단위로 묶고, 층 → 자료실 → 청구기호 순으로 정렬한다. */
 function groupItems(items) {
   const map = new Map();
   for (const it of items) {
     const h = pickHolding(it);
+    const place = placeOf(h);
     const label = !h
       ? "위치 정보 없음"
-      : h.location
-      ? `${h.branch} ${h.location.floor} ${h.location.room}`
+      : h.preserved
+      ? `${h.branch} ${place} (신청 필요)`
+      : place
+      ? `${h.branch} ${place}`
       : h.branch || "위치 정보 없음";
     if (!map.has(label)) {
+      // 보존서고는 층을 돌 필요가 없는(= 신청하고 기다리는) 묶음이라 맨 끝으로 보낸다.
+      // 층을 모르는 서가(참고실 등)라도 직접 갈 수 있으니 보존서고보다는 앞.
+      const fl = h && h.preserved ? 98 : Math.min(floorNum(place), 97);
       map.set(label, {
         label,
-        floor: h && h.location ? parseInt(h.location.floor, 10) : 99,
-        floorClass:
-          h && h.location ? "f" + parseInt(h.location.floor, 10) : "fx",
+        kept: !!(h && h.preserved),
+        floor: fl,
+        floorClass: fl < 90 ? "f" + fl : "fx",
         items: [],
       });
     }
@@ -236,6 +305,11 @@ function rowHtml(it) {
             ? `<span class="c-state ${stateClass(h.stateCode)}">${esc(
                 h.state
               )}</span>`
+            : ""
+        }
+        ${
+          h && h.preserved
+            ? `<span class="c-kept" title="서가에 없음 · 신청해야 꺼내 줍니다">🔒 신청</span>`
             : ""
         }
       </span>
@@ -289,6 +363,8 @@ const C = {
   f3: "#a16207",
   f4: "#2f7fd1",
   fx: "#6b7079",
+  kept: "#9a3412",
+  keptBg: "#fdecdf",
 };
 
 const FONT =
@@ -398,7 +474,7 @@ async function buildImage() {
 
   for (const g of groups) {
     /* 자료실 머리 */
-    const gc = C[g.floorClass] || C.fx;
+    const gc = g.kept ? C.kept : C[g.floorClass] || C.fx;
     ctx.fillStyle = gc;
     roundRect(ctx, L, y, 5, IMG.groupH - 12, 2.5);
     ctx.fill();
@@ -475,7 +551,7 @@ async function buildImage() {
       const h = it._h;
       if (h && h.state) {
         const okish = h.stateCode === "AVAILABLE";
-        pill(
+        px = pill(
           ctx,
           px,
           mid + 24,
@@ -484,6 +560,11 @@ async function buildImage() {
           okish ? C.okBg : C.noBg,
           { size: 12 }
         );
+        px += 6;
+      }
+      // 서가에 없는 책은 종이 목록에서도 바로 보여야 한다. 안 그러면 또 헛걸음한다.
+      if (h && h.preserved) {
+        pill(ctx, px, mid + 24, "신청 필요", C.kept, C.keptBg, { size: 12 });
       }
 
       // 행 구분선
@@ -503,7 +584,7 @@ async function buildImage() {
   ctx.fillStyle = C.muted;
   ctx.font = `400 12px ${FONT}`;
   ctx.fillText(
-    "CBNU Books · 층·자료실은 청구기호로 추정한 값이라 실제 배치와 다를 수 있습니다.",
+    "CBNU Books · 소장위치는 도서관 데이터 기준, 층·자료실은 청구기호로 추정한 값입니다.",
     L,
     height - 22
   );

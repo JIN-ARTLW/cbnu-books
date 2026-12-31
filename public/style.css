@@ -12,6 +12,10 @@
   --ok-bg: #e3f5ec;
   --no: #c0392b;
   --no-bg: #fbe9e7;
+  /* 보존서고: 경고가 아니라 "한 단계 더 필요" 색. 대출불가(빨강)와 헷갈리면 안 된다. */
+  --kept: #9a3412;
+  --kept-bg: #fdecdf;
+  --on-kept: #ffffff;
   --shadow: 0 1px 3px rgba(0, 0, 0, 0.06), 0 6px 24px rgba(0, 0, 0, 0.05);
   --radius: 12px;
 }
@@ -30,6 +34,9 @@
     --ok-bg: #163024;
     --no: #f3766a;
     --no-bg: #34201d;
+    --kept: #f0a868;
+    --kept-bg: #33240f;
+    --on-kept: #2a1a06;
     --shadow: 0 1px 3px rgba(0, 0, 0, 0.4), 0 6px 24px rgba(0, 0, 0, 0.35);
   }
   /* 다크: 층 태그는 밝은 파랑/금색 + 어두운 글자 */
@@ -886,6 +893,59 @@ a {
 .chip.no .dot {
   background: var(--no);
 }
+/* 보존서고 — 서가에 없는 책. 목록에서 제일 먼저 눈에 들어와야 한다. */
+.chip.kept {
+  background: var(--kept-bg);
+  color: var(--kept);
+  font-weight: 600;
+}
+
+/* ---- 보존서고 안내 ---- */
+.kept-cell {
+  color: var(--kept);
+  font-weight: 600;
+}
+.kept-note {
+  font-size: 11px;
+  color: var(--muted);
+}
+.keptbox {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--kept);
+  border-radius: 10px;
+  background: var(--kept-bg);
+}
+.keptbox p {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: var(--text);
+  line-height: 1.5;
+}
+.keptbox p:last-child {
+  margin: 8px 0 0;
+}
+.keptbox-cta {
+  display: inline-block;
+  padding: 7px 14px;
+  border-radius: 8px;
+  background: var(--kept);
+  color: var(--on-kept);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.keptbox-cta:hover {
+  filter: brightness(1.1);
+}
+.c-kept {
+  font-size: 11px;
+  color: var(--kept);
+  background: var(--kept-bg);
+  border-radius: 5px;
+  padding: 1px 7px;
+  font-weight: 600;
+}
 
 /* ---- 페이지네이션 ---- */
 .pager {
@@ -1025,6 +1085,7 @@ a {
 }
 .hold-table td:nth-child(2) {
   word-break: break-all;
+  min-width: 6.5em;
 }
 .ext-link {
   display: inline-block;

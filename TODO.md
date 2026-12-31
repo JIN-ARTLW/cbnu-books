@@ -7,9 +7,10 @@ CBNU Books 남은 작업 / 검토 항목. (상세 배경은 [DEVLOG.md](DEVLOG.m
 - [ ] **300번대(사회과학) 층 세분화** — 현장 안내판상 300이 3-3·3-4 두 방에 분산됨.
       방별 세부 분류(예: 320은 3-3, 330은 3-4)를 현장 확인 후, `src/index.js`의
       `KDC_FLOOR`/`shelfLocation()`을 분류번호 둘째 자리까지 세분화. 현재는 "3-3·4"로 묶어 표시.
+      ※ 책장 아래 번호 구간 라벨을 **사진**으로 찍어 오면 그대로 표로 옮길 수 있다.
+      필요한 것: ① 어느 자료실인지(3-1 등) ② 책장 라벨의 시작~끝 번호 ③ 책장 순서(열 번호).
 
 ## 검증 필요(추정값)
-- [ ] **상세 외부링크 패턴** `#/search/detail/{id}` 가 실제로 맞는지 확인 (추정값).
 - [ ] **도서관 자체 스캔본 표지** `/attachments/biblio/thumbnails/{uuid}` 의 진짜 원본 URL —
       실사이트 네트워크 캡처를 떠야 프록시 가능. 현재는 placeholder(📕) 처리.
 
@@ -32,4 +33,12 @@ CBNU Books 남은 작업 / 검토 항목. (상세 배경은 [DEVLOG.md](DEVLOG.m
 - 이스터에그/말풍선 대사 편집: `public/eggs.js` 만 고치면 됨.
 - 대출목록 PNG 레이아웃 수정: `public/cart.js` 의 `IMG`(치수)·`C`(색)·`buildImage()`.
 - 표지 프록시 허용 호스트: `src/index.js` 의 `COVER_HOSTS`. 새 서점 표지가 안 뜨면 여기 추가.
+- **보존서고 판별**: 검색 응답에는 분관 이름밖에 없어서 `/biblios/{id}/items` 를 건별로 더 부른다
+  (`fetchItems`). 느려 보이면 `FRESH.items`(캐시 6시간)·`ITEMS_CONCURRENCY`(6) 를 조정.
+  소장위치 이름·`location.isPreserved` 가 여기서 나온다.
+- 도서관 상세서지 URL: `https://cbnul.chungbuk.ac.kr/search/i-discovery/{id}` (실제 확인함).
+  보존서고 신청 버튼("보")이 이 페이지에 있고, 누르려면 도서관 로그인이 필요하다.
+- Pyxis 서비스 코드(상세페이지 범례에서 확인, 이름이 직관과 어긋남):
+  `CCL`=보존서고도서신청 · `PDL`=캠퍼스간대출 · `FCL`=우선정리신청 ·
+  `HOLD`=예약도서신청 · `ABSENT_BOOK_REPORT`=서가에 없는 도서 확인 신청.
 - Cloudflare 서브도메인 `gumayusi` 는 바꾸지 말 것(미담 업로드 워커 URL이 끊김).

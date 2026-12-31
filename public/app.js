@@ -106,6 +106,32 @@ function holdingClass(code) {
   return "";
 }
 
+// 도서관 상세서지 페이지. 보존서고 신청 버튼이 여기 있다(로그인 필요).
+// URL 형식은 도서관 사이트에서 직접 확인함.
+const LIB_DETAIL = (id) => `https://cbnul.chungbuk.ac.kr/search/i-discovery/${id}`;
+
+/**
+ * 소장 한 건의 "어디 가면 되나" 한 줄.
+ *   보존서고  → 서가에 없다. 신청해야 꺼내 준다.
+ *   그 외     → 실제 소장위치 이름, 없으면 청구기호로 추정한 층.
+ */
+function placeLabel(h) {
+  if (!h) return "";
+  if (h.preserved) return h.place || "보존서고";
+  if (h.place && /\d\s*층/.test(h.place)) return h.place;
+  if (h.location) return h.location.floor + " " + h.location.room;
+  return h.place || "";
+}
+
+// 결과 카드 칩에 넣을 짧은 층 표시. 소장위치 이름에 층이 박혀 있으면 그걸 쓴다
+// ("3층 전자자료실" → "3층"). 없으면 청구기호 추정 층.
+function floorHint(h) {
+  if (!h || h.preserved) return "";
+  const m = h.place && /(\d+\s*층)/.exec(h.place);
+  if (m) return m[1];
+  return h.location ? h.location.floor : "";
+}
+
 // 청구기호가 여러 개(쉼표 구분)면 쉼표 대신 줄바꿈으로 분리해 표시한다.
 function callNoHtml(callNo) {
   if (!callNo) return "-";
@@ -341,11 +367,19 @@ function cardHtml(it) {
       (h) =>
         `<span class="chip ${holdingClass(h.stateCode)}"><span class="dot"></span>${esc(
           h.branch
-        )}${h.location ? " " + esc(h.location.floor) : ""} · ${esc(
+        )}${floorHint(h) ? " " + esc(floorHint(h)) : ""} · ${esc(
           h.state || ""
         )}</span>`
     )
     .join("");
+
+  // 보존서고는 서가에 없다. 이걸 모르고 청구기호만 들고 올라가면 못 찾는다 → 따로 눈에 띄게.
+  const kept = (it.holdings || []).filter((h) => h.preserved);
+  const keptChip = kept.length
+    ? `<span class="chip kept" title="서가에 꽂혀 있지 않습니다. 도서관에 신청하면 꺼내 줍니다.">🔒 ${esc(
+        kept[0].place || "보존서고"
+      )} · 신청 필요</span>`
+    : "";
 
   // 제일 위(첫) 소장의 청구기호 한 개만 타입칩 옆에 연하게.
   const firstCall = (it.holdings || []).map((h) => h.callNo).find(Boolean);
@@ -367,7 +401,7 @@ function cardHtml(it) {
       <p class="by">${esc(it.author || "저자 미상")}${
     it.publication ? " · " + esc(it.publication) : ""
   }</p>
-      <div class="holdings">${holds || ""}</div>
+      <div class="holdings">${keptChip}${holds || ""}</div>
     </div>
     <button class="cart-add" data-cart="${it.id}" type="button"
             aria-label="대출 목록에 담기"></button>
@@ -438,9 +472,17 @@ async function openDetail(id) {
               `<tr><td>${esc(h.branch)}</td><td>${callNoHtml(
                 h.callNo
               )}</td><td>${
-                h.location
-                  ? esc(h.location.floor + " " + h.location.room)
-                  : "-"
+                h.preserved
+                  ? `<span class="kept-cell">🔒 ${esc(
+                      h.place || "보존서고"
+                    )}</span><br><span class="kept-note">서가에 없음 · 신청해야 꺼내 줍니다</span>`
+                  : esc(placeLabel(h)) || "-"
+              }${
+                h.otherPlaces && h.otherPlaces.length
+                  ? `<br><span class="kept-note">외 ${h.otherPlaces
+                      .map(esc)
+                      .join(", ")}</span>`
+                  : ""
               }</td><td class="${holdingClass(h.stateCode)}" style="color:var(--${
                 h.stateCode === "AVAILABLE" ? "ok" : h.stateCode === "NOT_AVAILABLE" ? "no" : "muted"
               })">${esc(h.state || "-")}</td></tr>`
@@ -448,6 +490,22 @@ async function openDetail(id) {
           .join("")}</tbody>
       </table>`
     : `<p class="detail-meta">소장 정보가 없습니다.</p>`;
+
+  /*
+   * 보존서고 안내. 신청 자체는 도서관 로그인이 필요해서 여기서 대신 넣어줄 수 없다.
+   * 대신 신청 버튼이 있는 상세서지 페이지로 바로 보낸다.
+   */
+  const keptHold = holds.find((h) => h.preserved);
+  const keptBox = keptHold
+    ? `<div class="keptbox">
+        <p><b>🔒 ${esc(
+          keptHold.place || "보존서고"
+        )}</b> — 서가에 꽂혀 있지 않습니다. 신청하면 꺼내 줍니다.</p>
+        <a class="keptbox-cta" target="_blank" rel="noopener"
+           href="${esc(LIB_DETAIL(id))}">보존서고 도서 신청하기 ↗</a>
+        <p class="kept-note">도서관 로그인 뒤 소장정보의 <b>보</b> 버튼을 누르면 됩니다.</p>
+      </div>`
+    : "";
 
   const facts = [
     marc.physical && ["형태사항", esc(marc.physical)],
@@ -507,6 +565,7 @@ async function openDetail(id) {
     <div class="detail-section">
       <h4>소장 정보</h4>
       ${holdRows}
+      ${keptBox}
     </div>
 
     ${abstractHtml}
@@ -515,7 +574,7 @@ async function openDetail(id) {
     ${linksHtml}
 
     <a class="ext-link" target="_blank" rel="noopener"
-       href="https://cbnul.chungbuk.ac.kr/#/search/detail/${id}">
+       href="${esc(LIB_DETAIL(id))}">
       충북대 도서관에서 보기 ↗
     </a>`;
 

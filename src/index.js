@@ -40,7 +40,9 @@ const COVER_HOSTS = [
 // 캐시 보관 기간. 길게 잡아두면 업스트림이 통째로 죽어도 한 번이라도 조회된 검색어는
 // 계속 응답할 수 있다(신선도는 FRESH 로 따로 관리하므로 평소 동작에는 영향 없음).
 const HARD_TTL = 2592000; // 30일
-const FRESH = { search: 180, biblio: 1800, cover: 604800 };
+// items(권별 소장위치)는 대출상태가 아니라 "어느 서고에 꽂혀 있나"라서 거의 안 변한다.
+// 길게 잡아야 검색 한 번에 20건씩 부르는 비용이 상쇄된다.
+const FRESH = { search: 180, biblio: 1800, cover: 604800, items: 21600 };
 
 // 릴레이는 신뢰할 수 있으니 넉넉히, 직접 호출은 실패가 곧 6초 낭비라 짧게 끊는다.
 const RELAY_TIMEOUT_MS = 8000;
@@ -276,7 +278,7 @@ async function hmacHex(secret, msg) {
     .join("");
 }
 
-async function handleSearch(url, env) {
+async function handleSearch(url, env, ctx) {
   const meta = {};
   const q = (url.searchParams.get("q") || "").trim();
   if (!q) return json({ error: "검색어가 비어 있습니다." }, { status: 400 });
@@ -324,7 +326,23 @@ async function handleSearch(url, env) {
   const items = list.map(normalizeBiblio);
   items.sort((a, b) => typeRank(a.type) - typeRank(b.type));
 
-  return json({ total, page, size, items }, { fresh: FRESH.search, route: meta.route });
+  // 권별 소장위치(보존서고 여부)를 붙인다. 이것만 검색 응답에 없어서 건별로 더 불러야 한다.
+  // 개별 캐시가 6시간이라 평소엔 거의 캐시 히트고, 실패한 건은 조용히 추정값으로 남는다.
+  const placed = await mapLimited(items, ITEMS_CONCURRENCY, async (it) => {
+    // 서가에서 찾을 실물이 없으면(전자책 등) 소장위치를 물어볼 이유가 없다.
+    if (!it.holdings.some(hasPhysical)) return true;
+    const raw = await fetchItems(it.id, env, ctx);
+    if (!raw) return false;
+    applyPlaces(it.holdings, raw);
+    return true;
+  });
+  // 한 건이라도 못 받았으면 곧 다시 시도하도록 신선도를 짧게 준다(추정값이 굳지 않게).
+  const complete = placed.every(Boolean);
+
+  return json(
+    { total, page, size, items },
+    { fresh: complete ? FRESH.search : 30, route: meta.route }
+  );
 }
 
 // 자료유형 정렬 순위(작을수록 먼저).
@@ -333,6 +351,31 @@ function typeRank(type) {
   if (t === "국내단행본") return 0;
   if (t === "전자책" || t.includes("단행본")) return 1; // 전자책·서양서단행본·기타 단행본
   return 2; // 정기간행물·학위논문·비도서 등
+}
+
+/**
+ * 한 자료의 소장위치만. 대출 목록에 미리 담아둔 책(=검색 응답 스냅샷)이
+ * 이 기능보다 먼저 담긴 것이면 보존서고 표시가 빠져 있어서, 목록을 열 때 채워 넣는다.
+ */
+async function handleItems(id, env, ctx) {
+  if (!/^\d+$/.test(id)) return json({ error: "잘못된 id" }, { status: 400 });
+  const raw = await fetchItems(id, env, ctx);
+  if (!raw) {
+    return json({ error: "소장 정보를 가져오지 못했습니다." }, { status: 503 });
+  }
+  const byBranch = copiesByBranch(raw);
+  const places = {};
+  for (const [branch, copies] of byBranch) {
+    const list = summarizePlaces(copies);
+    if (!list) continue;
+    places[branch] = {
+      place: list[0].name,
+      preserved: list[0].preserved,
+      request: list[0].request,
+      otherPlaces: list.slice(1).map((p) => p.name),
+    };
+  }
+  return json({ id, places }, { fresh: FRESH.items });
 }
 
 async function handleBiblio(id, env) {
@@ -499,6 +542,168 @@ function shelfLocation(callNo) {
   return KDC_FLOOR[+m[1][0]] || null;
 }
 
+/* ---------- 권별 소장위치(보존서고 판별) ---------- */
+
+/**
+ * 왜 검색 결과만으로는 부족한가.
+ *
+ * 검색 응답의 branchVolumes 에는 분관 이름("중앙도서관")과 청구기호밖에 없다.
+ * 그런데 같은 중앙도서관이라도 책은 개가식 서가(단행본 서고)에 있을 수도,
+ * **보존서고**에 있을 수도 있다. 보존서고 책은 서가에 꽂혀 있지 않아서
+ * 신청해야 꺼내 준다 — 청구기호만 보고 3층에 올라가면 영영 못 찾는다.
+ *
+ * 청구기호로는 구분이 불가능하다(실측: 표본 1,268권에서 단행본 서고와 제2보존서고
+ * 둘 다 locationPrefix 가 없고 KDC 번호 형태도 똑같다. 그중 34%가 보존서고였다).
+ * 그래서 권 단위 엔드포인트를 따로 불러 location.isPreserved 를 확인한다.
+ */
+const ITEMS_PATH = (id) => `/biblios/${id}/items?isForPyxis3=true`;
+
+/**
+ * 도서관 상세페이지 범례에서 확인한 서비스 코드(이름이 직관과 어긋나니 주의).
+ *   ABSENT_BOOK_REPORT  서가에 없는 도서 확인 신청
+ *   HOLD                예약도서신청
+ *   FCL                 우선정리신청
+ *   CCL                 보존서고도서신청   ← 캠퍼스간대출이 아니다
+ *   PDL                 캠퍼스간대출
+ */
+const SVC_PRESERVED_REQUEST = "CCL";
+
+/**
+ * 검색 한 페이지에 권 조회가 20건 붙으므로 동시 호출 수를 묶어 둔다.
+ * Workers 자체도 요청당 동시 연결 6개가 상한이라 더 벌려도 소용이 없고,
+ * 도서관 서버에 한꺼번에 몰아치지 않는 편이 안전하다.
+ */
+const ITEMS_CONCURRENCY = 6;
+
+/**
+ * 서가에서 찾을 실물이 있는 소장인가(전자책은 권 조회를 건너뛴다).
+ * Pyxis 가 hasItem 을 주면 그걸 믿고, 없으면 청구기호 유무로 본다.
+ */
+function hasPhysical(h) {
+  if (typeof h.hasItem === "boolean") return h.hasItem;
+  return !!h.callNo;
+}
+
+/** Promise.all 과 같지만 동시 실행 수를 limit 으로 묶는다. 결과 순서는 입력 순서. */
+async function mapLimited(list, limit, fn) {
+  const out = new Array(list.length);
+  let next = 0;
+  const worker = async () => {
+    for (;;) {
+      const i = next++;
+      if (i >= list.length) return;
+      out[i] = await fn(list[i], i);
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(limit, list.length) }, worker)
+  );
+  return out;
+}
+
+// 소장위치 이름에 이미 층이 적혀 있으면("2층 연속간행물") 청구기호 추정보다 그게 정확하다.
+const HAS_FLOOR = /\d\s*층/;
+
+/** 권 목록을 엣지 캐시에 끼고 가져온다. 실패하면 null(= 추정값으로 폴백). */
+async function fetchItems(id, env, ctx) {
+  const cache = caches.default;
+  // 외부로 노출되지 않는 내부 전용 캐시 키.
+  const key = new Request(`https://items.cbnu.internal/${id}`);
+
+  const hit = await cache.match(key);
+  if (hit && isFresh(hit)) {
+    try {
+      return await hit.json();
+    } catch {
+      /* 깨진 캐시는 무시하고 새로 받는다 */
+    }
+  }
+
+  try {
+    const raw = await upstreamGet(ITEMS_PATH(id), env, {});
+    const body = new Response(JSON.stringify(raw), {
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": `public, max-age=${HARD_TTL}`,
+        "x-cbnu-fresh": String(FRESH.items),
+        "x-cbnu-at": String(Date.now()),
+      },
+    });
+    const put = cache.put(key, body);
+    if (ctx) ctx.waitUntil(put);
+    else await put;
+    return raw;
+  } catch (err) {
+    // 신선하지 않더라도 남아 있는 캐시가 추정값보다는 낫다.
+    if (hit) {
+      try {
+        return await hit.json();
+      } catch {
+        /* 무시 */
+      }
+    }
+    return null;
+  }
+}
+
+/** 권 응답(분관 id 로 묶인 객체) → 분관 이름별 배열. */
+function copiesByBranch(raw) {
+  const out = new Map();
+  const data = raw?.data;
+  if (!data || typeof data !== "object") return out;
+  for (const arr of Object.values(data)) {
+    if (!Array.isArray(arr)) continue;
+    for (const c of arr) {
+      const name = c?.branch?.name;
+      if (!name) continue;
+      if (!out.has(name)) out.set(name, []);
+      out.get(name).push(c);
+    }
+  }
+  return out;
+}
+
+/**
+ * 한 분관의 권들 → 소장위치 요약.
+ * 같은 분관에 개가식·보존서고 사본이 섞여 있으면 **찾아갈 수 있는 쪽**을 대표로 올린다.
+ */
+function summarizePlaces(copies) {
+  const seen = new Map();
+  for (const c of copies) {
+    const loc = c?.location || {};
+    const name = (loc.name || "").trim();
+    if (!name) continue;
+    if (!seen.has(name)) {
+      seen.set(name, { name, preserved: !!loc.isPreserved, request: false, n: 0 });
+    }
+    const e = seen.get(name);
+    e.n++;
+    if ((c.availableServices || []).includes(SVC_PRESERVED_REQUEST)) e.request = true;
+  }
+  const places = [...seen.values()];
+  if (!places.length) return null;
+  // 서가에 바로 있는 사본 우선 → 그 다음 사본 많은 순.
+  places.sort((a, b) => (a.preserved ? 1 : 0) - (b.preserved ? 1 : 0) || b.n - a.n);
+  return places;
+}
+
+/** normalizeBiblio 가 만든 holdings 에 실제 소장위치를 붙인다. */
+function applyPlaces(holdings, raw) {
+  const byBranch = copiesByBranch(raw);
+  for (const h of holdings) {
+    const places = summarizePlaces(byBranch.get(h.branch) || []);
+    if (!places) continue; // 권 정보 없음 → 기존 추정값 그대로.
+    const top = places[0];
+    h.place = top.name;
+    h.preserved = top.preserved;
+    h.request = top.request;
+    h.otherPlaces = places.slice(1).map((p) => p.name);
+    // 보존서고이거나 위치 이름에 층이 이미 있으면 청구기호 추정 층은 치운다(오히려 오해를 부른다).
+    if (top.preserved || HAS_FLOOR.test(top.name)) h.location = null;
+  }
+  return holdings;
+}
+
 /**
  * 대출상태 코드 표준화.
  * Pyxis 의 cStateCode 는 대출가능을 "READY" 로 주는데, 프론트는 "AVAILABLE"/
@@ -533,15 +738,24 @@ function normalizeBiblio(r) {
         callNo,
         // 층 안내판은 중앙도서관 전용이라 타 분관은 null.
         location: b.name === "중앙도서관" ? shelfLocation(callNo) : null,
+        // 아래 넷은 applyPlaces() 가 권 정보로 채운다. place/preserved 가 null 이면 확인 못 함.
+        place: null,
+        preserved: null,
+        request: false,
+        otherPlaces: [],
+        // 권 조회를 건너뛸지 판단할 때만 쓰는 내부 신호. 프론트는 안 본다.
+        hasItem: typeof b.hasItem === "boolean" ? b.hasItem : undefined,
       };
     }),
   };
 }
 
 /** 경로 → 실제 처리. 캐시 갱신에서도 같은 함수를 재사용한다. */
-function route(url, env) {
-  if (url.pathname === "/api/search") return handleSearch(url, env);
+function route(url, env, ctx) {
+  if (url.pathname === "/api/search") return handleSearch(url, env, ctx);
   if (url.pathname === "/api/cover") return handleCover(url);
+  const mi = url.pathname.match(/^\/api\/items\/(.+)$/);
+  if (mi) return handleItems(mi[1], env, ctx);
   const m = url.pathname.match(/^\/api\/biblio\/(.+)$/);
   if (m) return handleBiblio(m[1], env);
   return Promise.resolve(json({ error: "not found" }, { status: 404 }));
@@ -565,7 +779,7 @@ export default {
       if (hit) {
         if (isFresh(hit)) return fromCache(hit, "HIT");
         ctx.waitUntil(
-          route(url, env)
+          route(url, env, ctx)
             .then((fresh) =>
               fresh.ok ? cache.put(cacheKey, forCache(fresh)) : null
             )
@@ -592,7 +806,7 @@ export default {
       }
 
       try {
-        const res = await route(url, env);
+        const res = await route(url, env, ctx);
         // 성공 응답만 캐시에 저장(에러/빈검색 제외). 저장은 응답 반환을 막지 않게 비동기로.
         if (res.ok) {
           const store = forCache(res.clone());
